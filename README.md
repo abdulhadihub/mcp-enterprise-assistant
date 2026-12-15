@@ -4,6 +4,8 @@
 
 > **What this is, and what it is not.** This repository is a clean-room reconstruction of the design I worked on as an AI engineering intern at CNAM/CEDRIC. The original repository, prompts, tenant data, evaluation set and metrics are covered by a confidentiality agreement and are not included. Every person, company, record and document here is synthetic. Everything that belongs to this reconstruction rather than to the original environment is listed in [docs/assumptions.md](docs/assumptions.md).
 
+For a complete code walkthrough — what the project does and does not do, the request lifecycle, the permission rules, the tests and a maintainer checklist — read [docs/guide.md](docs/guide.md).
+
 ---
 
 ## In one minute
@@ -267,7 +269,7 @@ src/enterprise_assistant/
 data/              synthetic users, CRM records, documents, prices
 eval/cases.jsonl   evaluation cases
 tests/             26 tests
-docs/              assumptions, architecture, decisions, security, process
+docs/              assumptions, architecture, decisions, security, process, guide
 ```
 
 ## Limitations
