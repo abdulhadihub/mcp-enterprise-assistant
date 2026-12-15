@@ -1,0 +1,30 @@
+[
+  {
+    "id": "u_alice",
+    "name": "Alice Martin",
+    "email": "alice@example.test",
+    "roles": ["sales_rep"],
+    "groups": ["sales", "emea"]
+  },
+  {
+    "id": "u_bob",
+    "name": "Bob Nguyen",
+    "email": "bob@example.test",
+    "roles": ["sales_rep"],
+    "groups": ["sales", "apac"]
+  },
+  {
+    "id": "u_carol",
+    "name": "Carol Dubois",
+    "email": "carol@example.test",
+    "roles": ["sales_manager"],
+    "groups": ["sales", "managers"]
+  },
+  {
+    "id": "u_dave",
+    "name": "Dave Okafor",
+    "email": "dave@example.test",
+    "roles": ["support"],
+    "groups": ["support"]
+  }
+]

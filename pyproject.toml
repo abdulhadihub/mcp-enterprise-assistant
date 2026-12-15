@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enterprise-mcp-assistant"
+version = "0.1.0"
+description = "Sanitized reference implementation: an LLM assistant connected to enterprise systems through self-hosted MCP servers."
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "mcp>=2.3,<3",
+  "httpx2>=2.18",
+  "PyJWT>=2.8",
+]
+
+[project.optional-dependencies]
+live = ["openai>=1.40"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

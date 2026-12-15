@@ -1,0 +1,46 @@
+{
+  "documents": [
+    {
+      "id": "doc_3001",
+      "title": "Acme renewal proposal",
+      "content": "Renewal proposal for Acme Logistics: 120 seats, 3-year term, 12% volume discount. Submitted on 20 November 2026.",
+      "acl": ["group:sales"]
+    },
+    {
+      "id": "doc_3002",
+      "title": "Acme security review",
+      "content": "Confidential security review for Acme Logistics. Open finding: data residency in the EU region must be confirmed before signature.",
+      "acl": ["user:u_alice", "group:managers"]
+    },
+    {
+      "id": "doc_3003",
+      "title": "Globex pilot notes",
+      "content": "Globex Retail pilot: 4 weeks, 35 users, 18% faster case handling. Extension proposed for Q1.",
+      "acl": ["group:sales"]
+    },
+    {
+      "id": "doc_3004",
+      "title": "Initech pricing approval",
+      "content": "Initech Financial: 150k EUR expansion approved subject to a 15% discount ceiling.",
+      "acl": ["group:sales"]
+    },
+    {
+      "id": "doc_3005",
+      "title": "Sales playbook",
+      "content": "Standard sales discovery questions, qualification checklist and handover process.",
+      "acl": ["group:sales"]
+    },
+    {
+      "id": "doc_3006",
+      "title": "Compensation review 2027",
+      "content": "Draft compensation bands for 2027. Restricted to managers.",
+      "acl": ["group:managers"]
+    },
+    {
+      "id": "doc_3007",
+      "title": "Support escalation matrix",
+      "content": "Severity levels and escalation contacts for the support desk.",
+      "acl": ["group:support"]
+    }
+  ]
+}

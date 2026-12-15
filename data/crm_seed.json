@@ -1,0 +1,25 @@
+{
+  "accounts": [
+    {"id": "acc_acme", "name": "Acme Logistics", "owner_id": "u_alice", "region": "EMEA"},
+    {"id": "acc_globex", "name": "Globex Retail", "owner_id": "u_alice", "region": "EMEA"},
+    {"id": "acc_initech", "name": "Initech Financial", "owner_id": "u_bob", "region": "APAC"},
+    {"id": "acc_hooli", "name": "Hooli Cloud", "owner_id": "u_bob", "region": "APAC"},
+    {"id": "acc_umbrella", "name": "Umbrella Health", "owner_id": "u_carol", "region": "EMEA"}
+  ],
+  "contacts": [
+    {"id": "ct_1001", "name": "Camille Rousseau", "email": "camille@acme.example", "account_id": "acc_acme"},
+    {"id": "ct_1002", "name": "Marc Lefevre", "email": "marc@acme.example", "account_id": "acc_acme"},
+    {"id": "ct_1003", "name": "Priya Sharma", "email": "priya@globex.example", "account_id": "acc_globex"},
+    {"id": "ct_1004", "name": "Kenji Watanabe", "email": "kenji@initech.example", "account_id": "acc_initech"},
+    {"id": "ct_1005", "name": "Sofia Rossi", "email": "sofia@hooli.example", "account_id": "acc_hooli"},
+    {"id": "ct_1006", "name": "Nadia Benali", "email": "nadia@umbrella.example", "account_id": "acc_umbrella"}
+  ],
+  "opportunities": [
+    {"id": "op_2001", "name": "Acme renewal 2027", "account_id": "acc_acme", "owner_id": "u_alice", "stage": "proposal", "amount_eur": 120000, "updated_at": "2026-11-20"},
+    {"id": "op_2002", "name": "Acme data migration", "account_id": "acc_acme", "owner_id": "u_alice", "stage": "discovery", "amount_eur": 85000, "updated_at": "2026-11-28"},
+    {"id": "op_2003", "name": "Globex pilot", "account_id": "acc_globex", "owner_id": "u_alice", "stage": "negotiation", "amount_eur": 40000, "updated_at": "2026-12-02"},
+    {"id": "op_2004", "name": "Initech expansion", "account_id": "acc_initech", "owner_id": "u_bob", "stage": "proposal", "amount_eur": 150000, "updated_at": "2026-11-15"},
+    {"id": "op_2005", "name": "Hooli onboarding", "account_id": "acc_hooli", "owner_id": "u_bob", "stage": "won", "amount_eur": 60000, "updated_at": "2026-10-30"},
+    {"id": "op_2006", "name": "Umbrella consolidation", "account_id": "acc_umbrella", "owner_id": "u_carol", "stage": "qualification", "amount_eur": 95000, "updated_at": "2026-12-05"}
+  ]
+}

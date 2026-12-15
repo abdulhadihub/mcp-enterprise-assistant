@@ -1,0 +1,7 @@
+{
+  "_comment": "Illustrative list prices in USD per 1M tokens. Edit or point ASSISTANT_PRICING_PATH elsewhere. Used only for the cost estimates in the trace dashboard.",
+  "models": {
+    "gpt-4o-mini": {"input": 0.15, "output": 0.60},
+    "gpt-4o": {"input": 2.50, "output": 10.00}
+  }
+}
