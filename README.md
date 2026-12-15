@@ -286,3 +286,9 @@ pytest -q
 ```
 
 The suite covers token expiry, audience and tamper checks; CRM ownership filtering; SharePoint ACL filtering; HTTP 401 without a valid token; MCP-level `not_found` for hidden records and writes; the full agent loop; denial auditing; the evaluation harness; dashboard generation; and event-log mapping.
+
+## License
+
+The sanitized reference implementation in this repository is released under the MIT License. See [LICENSE](LICENSE).
+
+The original internship code, prompts, tenant data, evaluation set and metrics remain confidential and are not included.
