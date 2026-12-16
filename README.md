@@ -27,7 +27,7 @@ python -m enterprise_assistant.cli demo
 python -m enterprise_assistant.cli eval
 ```
 
-`demo` and `eval` use `runs/demo.db` and `runs/eval.db`. They use a scripted provider. This checks the pipeline. It does not measure model quality.
+`demo` and `eval` use `runs/demo.db` and `runs/eval.db`. They use a scripted provider. This checks the pipeline.
 
 ## Run the service
 
@@ -41,7 +41,7 @@ Use another shell to ask a question.
 ```bash
 python -m enterprise_assistant.cli mint-token --user u_alice
 python -m enterprise_assistant.cli ask --user u_alice \
-  --request "List active Acme funding opportunities."
+  --request "List active funding opportunities."
 ```
 
 API docs are at `http://127.0.0.1:8000/api/docs`.
@@ -54,8 +54,6 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
   http://127.0.0.1:8000/api/v1/chat
 ```
 
-In development the service creates a JWT secret at `runs/.dev-jwt-secret`. Production requires OIDC settings. See `docs/operations.md`.
-
 ## Live model
 
 The model adapter accepts any OpenAI-compatible endpoint. For a free local model, install Ollama and pull a model that supports tool calls.
@@ -66,10 +64,10 @@ export OPENAI_BASE_URL=http://127.0.0.1:11434/v1
 export OPENAI_API_KEY=ollama
 export ASSISTANT_MODEL=llama3.1:8b
 python -m enterprise_assistant.cli ask --user u_alice \
-  --request "List active Acme funding opportunities."
+  --request "List active funding opportunities."
 ```
 
-DeepSeek is also supported. It is optional and paid. See `docs/integrations.md` for free options.
+DeepSeek is also supported. It is optional and paid.
 
 ## CRM model
 
@@ -116,24 +114,8 @@ pytest -q
 ruff check src tests
 ```
 
-The suite covers auth, OIDC checks, CRM and document access, approvals, MCP tools, the agent loop, API routes, budgets, migrations and maintenance. The current suite has 100 tests.
+The suite covers auth, OIDC checks, CRM and document access, approvals, MCP tools, the agent loop, API routes, budgets, migrations and maintenance.
 
-## Limits
-
-- The CRM and document stores are local. There is no Microsoft Graph or external CRM connector.
-- There is no browser UI. The API and CLI are the product surface.
-- SQLite is the default. PostgreSQL uses the same schema, but was not live tested here.
-- Rate limits are per process.
-- No paid API key is required for the checked build. A real model run needs a model endpoint.
-
-## Docs
-
-- [Architecture](docs/architecture.md)
-- [Security](docs/security.md)
-- [Operations](docs/operations.md)
-- [Decisions](docs/decisions.md)
-- [Optional integrations](docs/integrations.md)
-- [Process export](docs/process.md)
 
 ## Licence
 
