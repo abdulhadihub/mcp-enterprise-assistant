@@ -1,7 +1,29 @@
 {
-  "_comment": "Illustrative list prices in USD per 1M tokens. Edit or point ASSISTANT_PRICING_PATH elsewhere. Used only for the cost estimates in the trace dashboard.",
+  "_comment": "Illustrative list prices in USD per 1M tokens. Update them to your current provider contract; unknown models cost 0 and are flagged in traces.",
   "models": {
-    "gpt-4o-mini": {"input": 0.15, "output": 0.60},
-    "gpt-4o": {"input": 2.50, "output": 10.00}
+    "gpt-4o-mini": {
+      "input": 0.15,
+      "output": 0.6
+    },
+    "gpt-4o": {
+      "input": 2.5,
+      "output": 10.0
+    },
+    "deepseek-chat": {
+      "input": 0.28,
+      "output": 0.42
+    },
+    "deepseek-reasoner": {
+      "input": 0.28,
+      "output": 0.42
+    },
+    "deepseek-v4-flash": {
+      "input": 0.14,
+      "output": 0.28
+    },
+    "deepseek-v4-pro": {
+      "input": 0.435,
+      "output": 0.87
+    }
   }
 }

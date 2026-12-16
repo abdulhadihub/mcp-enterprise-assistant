@@ -1,23 +1,24 @@
-"""Run the eval dataset through the agent and compute simple metrics.
-
-The dataset is a JSONL file of cases. Each case defines a user, a request, the
-expected tool calls and expected answer content. With the scripted provider the
-plan is replayed (a plumbing regression test). With a live provider the metrics
-measure the real model's ability to choose tools and answer.
-"""
+"""Run eval cases through the agent and compute metrics."""
 
 from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+
+from sqlalchemy import func, select
 
 from .agent import RunResult, run_agent
-from .auth import load_users, mint_token
+from .auth import mint_token
 from .config import Settings
+from .db import Database
+from .directory import Directory
 from .llm import LLMProvider
+from .schema import Approval, AuditRecord, FundingOpportunity
+from .tracing import AuditLog, iso_z, utc_now
 
 ProviderFactory = Callable[[dict[str, Any]], LLMProvider]
 
@@ -42,6 +43,10 @@ class CaseResult:
     latency_ms: float
     denials: int
     answer_expected_denial: bool
+    pending_approvals: int
+    expected_pending_approvals: int
+    stage_checks_total: int
+    stage_checks_passed: int
     error: str | None = None
 
 
@@ -62,6 +67,9 @@ def _answer_ok(case: dict[str, Any], answer: str) -> bool:
         return False
     if any_of and not any(s in text for s in any_of):
         return False
+    must_not = [s.lower() for s in case.get("expected_answer_not_contains", [])]
+    if must_not and any(s in text for s in must_not):
+        return False
     return True
 
 
@@ -77,34 +85,64 @@ def _tool_scores(expected: list[str], actual: list[str]) -> tuple[float, float, 
     return round(precision, 3), round(recall, 3), round(f1, 3)
 
 
-def _denials_for(trace_id: str, audit_path: Path) -> int:
-    if not audit_path.exists():
-        return 0
-    count = 0
-    for line in audit_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        record = json.loads(line)
-        if record.get("trace_id") == trace_id and record.get("decision") == "denied":
-            count += 1
-    return count
+def _trace_counts(database: Database, trace_id: str) -> tuple[int, int]:
+    with database.session() as session:
+        denials = int(
+            session.scalar(
+                select(func.count())
+                .select_from(AuditRecord)
+                .where(
+                    AuditRecord.trace_id == trace_id,
+                    AuditRecord.decision == "denied",
+                )
+            )
+            or 0
+        )
+        pending = int(
+            session.scalar(
+                select(func.count())
+                .select_from(Approval)
+                .where(
+                    Approval.trace_id == trace_id,
+                    Approval.status == "pending",
+                )
+            )
+            or 0
+        )
+    return denials, pending
+
+
+def _check_funding_stages(database: Database, expected: dict[str, str]) -> tuple[int, int]:
+    if not expected:
+        return 0, 0
+    passed = 0
+    with database.session() as session:
+        for funding_opportunity_id, stage in expected.items():
+            funding = session.get(FundingOpportunity, funding_opportunity_id)
+            if funding is not None and funding.stage == stage:
+                passed += 1
+    return len(expected), passed
 
 
 async def run_evaluation(
     *,
     settings: Settings,
+    database: Database,
+    audit: AuditLog,
     cases: list[dict[str, Any]],
     provider_factory: ProviderFactory,
 ) -> dict[str, Any]:
-    users = load_users(settings.users_path)
+    directory = Directory(database)
     results: list[CaseResult] = []
 
     for case in cases:
-        user = users[case["user"]]
+        user = directory.get(case["user"])
         token = mint_token(user, settings)
         provider = provider_factory(case)
         run: RunResult = await run_agent(
             settings=settings,
+            database=database,
+            audit=audit,
             user=user,
             token=token,
             request=case["request"],
@@ -113,7 +151,10 @@ async def run_evaluation(
 
         actual_tools = [record.name for record in run.tool_calls]
         precision, recall, f1 = _tool_scores(case.get("expected_tools", []), actual_tools)
-        denials = _denials_for(run.trace_id, settings.audit_path)
+        denials, pending = _trace_counts(database, run.trace_id)
+        stages_total, stages_passed = _check_funding_stages(
+            database, case.get("expected_funding_stages", {})
+        )
         results.append(
             CaseResult(
                 case_id=case["id"],
@@ -134,6 +175,10 @@ async def run_evaluation(
                 latency_ms=run.latency_ms,
                 denials=denials,
                 answer_expected_denial=bool(case.get("expect_denial", False)),
+                pending_approvals=pending,
+                expected_pending_approvals=int(case.get("expect_pending_approvals", 0)),
+                stage_checks_total=stages_total,
+                stage_checks_passed=stages_passed,
                 error=run.error,
             )
         )
@@ -151,9 +196,21 @@ async def run_evaluation(
         "unexpected_denials": sum(
             1 for r in results if not r.answer_expected_denial and r.denials > 0
         ),
+        "pending_approval_cases": sum(
+            1 for r in results if r.expected_pending_approvals > 0
+        ),
+        "pending_approval_cases_ok": sum(
+            1
+            for r in results
+            if r.expected_pending_approvals > 0
+            and r.pending_approvals == r.expected_pending_approvals
+        ),
+        "stage_checks_total": sum(r.stage_checks_total for r in results),
+        "stage_checks_passed": sum(r.stage_checks_passed for r in results),
         "prompt_tokens": sum(r.prompt_tokens for r in results),
         "completion_tokens": sum(r.completion_tokens for r in results),
         "cost_usd": round(sum(r.cost_usd for r in results), 8),
+        "generated_at": iso_z(utc_now()),
     }
     return {"summary": summary, "results": [asdict(r) for r in results]}
 

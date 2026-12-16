@@ -4,25 +4,47 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enterprise-mcp-assistant"
-version = "0.1.0"
-description = "Sanitized reference implementation: an LLM assistant connected to enterprise systems through self-hosted MCP servers."
+version = "1.0.0"
+description = "LLM assistant for a university research CRM and document library over self-hosted MCP servers."
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.115",
+  "fastapi>=0.115,<1",
   "uvicorn>=0.30",
   "mcp>=2.3,<3",
   "httpx2>=2.18",
-  "PyJWT>=2.8",
+  "PyJWT>=2.8,<3",
+  "cryptography>=42",
+  "SQLAlchemy>=2.0,<3",
+  "alembic>=1.13,<2",
+  "jsonschema>=4.20",
+  "pydantic>=2.5,<3",
 ]
 
 [project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2"]
 live = ["openai>=1.40"]
-dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-cov>=5", "ruff>=0.5"]
+
+[project.scripts]
+enterprise-assistant = "enterprise_assistant.cli:main"
+enterprise-assistant-server = "enterprise_assistant.server:main"
+enterprise-assistant-api = "enterprise_assistant.api:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+enterprise_assistant = ["py.typed", "alembic/*", "alembic/versions/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008", "E501"]

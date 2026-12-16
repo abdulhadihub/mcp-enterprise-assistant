@@ -1,32 +1,27 @@
-"""In-memory stand-in for a CRM.
-
-This module owns BOTH the data access and the authorization policy for CRM
-records. In the real system the data would come from the CRM REST API; the
-permission rules would mirror the CRM's roles and record ownership.
-"""
+"""Research CRM access rules and queries."""
 
 from __future__ import annotations
 
-import json
-from dataclasses import dataclass, replace
-from datetime import datetime, timezone
-from pathlib import Path
+from decimal import Decimal
 from typing import Any
 
-from .models import User
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
 
-MANAGER_ROLE = "sales_manager"
-SALES_ROLE = "sales_rep"
-STAGES = frozenset({"discovery", "qualification", "proposal", "negotiation", "won", "lost"})
+from .db import Database
+from .models import User
+from .schema import Contact, FundingOpportunity, Organisation
+from .tracing import iso_z
+
+MANAGER_ROLE = "research_manager"
+RESEARCHER_ROLE = "researcher"
+STAGES = frozenset(
+    {"prospect", "outreach", "proposal", "submitted", "awarded", "declined"}
+)
+TERMINAL_STAGES = frozenset({"awarded", "declined"})
 
 
 class NotFound(Exception):
-    """The record does not exist, or the caller is not allowed to see it.
-
-    The reason is kept for the audit log only. Callers should return a generic
-    "not found" to the model so that access is not used as an existence oracle.
-    """
-
     def __init__(self, reason: str = "not_found") -> None:
         super().__init__(reason)
         self.reason = reason
@@ -42,170 +37,187 @@ class InvalidStage(ValueError):
     pass
 
 
-@dataclass(frozen=True)
-class Account:
-    id: str
-    name: str
-    owner_id: str
-    region: str
+def is_manager(user: User) -> bool:
+    return user.has_role(MANAGER_ROLE)
 
 
-@dataclass(frozen=True)
-class Contact:
-    id: str
-    name: str
-    email: str
-    account_id: str
+def organisation_visible(user: User, organisation: Organisation) -> bool:
+    if is_manager(user):
+        return True
+    return user.has_role(RESEARCHER_ROLE) and organisation.owner_id == user.id
 
 
-@dataclass(frozen=True)
-class Opportunity:
-    id: str
-    name: str
-    account_id: str
-    owner_id: str
-    stage: str
-    amount_eur: float
-    updated_at: str
+def funding_visible(user: User, funding: FundingOpportunity) -> bool:
+    if is_manager(user):
+        return True
+    return user.has_role(RESEARCHER_ROLE) and funding.owner_id == user.id
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _clamp(limit: int, offset: int, *, max_limit: int = 100) -> tuple[int, int]:
+    try:
+        limit_int = int(limit)
+    except (TypeError, ValueError):
+        limit_int = 20
+    try:
+        offset_int = int(offset)
+    except (TypeError, ValueError):
+        offset_int = 0
+    return max(1, min(limit_int, max_limit)), max(0, min(offset_int, 100_000))
+
+
+def _contact_dict(contact: Contact, organisation: Organisation) -> dict[str, Any]:
+    return {
+        "id": contact.id,
+        "name": contact.name,
+        "email": contact.email,
+        "organisation_id": organisation.id,
+        "organisation_name": organisation.name,
+        "owner_id": organisation.owner_id,
+    }
+
+
+def _funding_dict(
+    funding: FundingOpportunity, organisation: Organisation
+) -> dict[str, Any]:
+    amount = funding.amount_eur
+    return {
+        "id": funding.id,
+        "name": funding.name,
+        "organisation_id": organisation.id,
+        "organisation_name": organisation.name,
+        "owner_id": funding.owner_id,
+        "stage": funding.stage,
+        "amount_eur": float(amount) if isinstance(amount, Decimal) else amount,
+        "updated_at": iso_z(funding.updated_at),
+        "version": funding.version,
+        "is_active": funding.stage not in TERMINAL_STAGES,
+    }
 
 
 class CrmStore:
-    def __init__(
-        self,
-        accounts: list[Account],
-        contacts: list[Contact],
-        opportunities: list[Opportunity],
-    ) -> None:
-        self._accounts = {a.id: a for a in accounts}
-        self._contacts = {c.id: c for c in contacts}
-        self._opportunities = {o.id: o for o in opportunities}
+    def __init__(self, database: Database) -> None:
+        self._database = database
 
-    @classmethod
-    def from_file(cls, path: Path) -> "CrmStore":
-        raw: dict[str, Any] = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls(
-            accounts=[Account(**row) for row in raw["accounts"]],
-            contacts=[Contact(**row) for row in raw["contacts"]],
-            opportunities=[Opportunity(**row) for row in raw["opportunities"]],
-        )
-
-    # ------------------------------------------------------------------ policy
-
-    @staticmethod
-    def is_manager(user: User) -> bool:
-        return user.has_role(MANAGER_ROLE)
-
-    def _account_visible(self, user: User, account: Account) -> bool:
-        if self.is_manager(user):
-            return True
-        if user.has_role(SALES_ROLE):
-            return account.owner_id == user.id
-        return False
-
-    def _opportunity_visible(self, user: User, opportunity: Opportunity) -> bool:
-        if self.is_manager(user):
-            return True
-        return user.has_role(SALES_ROLE) and opportunity.owner_id == user.id
-
-    def _account_or_404(self, user: User, account_id: str) -> Account:
-        account = self._accounts.get(account_id)
-        if account is None:
+    def _get_organisation(
+        self, session: Session, user: User, organisation_id: str
+    ) -> Organisation:
+        organisation = session.get(Organisation, organisation_id)
+        if organisation is None:
             raise NotFound("not_found")
-        if not self._account_visible(user, account):
+        if not organisation_visible(user, organisation):
             raise NotFound("not_visible")
-        return account
+        return organisation
 
-    def _opportunity_or_404(self, user: User, opportunity_id: str) -> Opportunity:
-        opportunity = self._opportunities.get(opportunity_id)
-        if opportunity is None:
-            raise NotFound("not_found")
-        if not self._opportunity_visible(user, opportunity):
-            raise NotFound("not_visible")
-        return opportunity
-
-    # ------------------------------------------------------------------- reads
-
-    def _contact_dict(self, contact: Contact) -> dict[str, Any]:
-        account = self._accounts[contact.account_id]
-        return {
-            "id": contact.id,
-            "name": contact.name,
-            "email": contact.email,
-            "account_id": account.id,
-            "account_name": account.name,
-            "owner_id": account.owner_id,
-        }
-
-    def _opportunity_dict(self, opportunity: Opportunity) -> dict[str, Any]:
-        account = self._accounts[opportunity.account_id]
-        return {
-            "id": opportunity.id,
-            "name": opportunity.name,
-            "account_id": account.id,
-            "account_name": account.name,
-            "owner_id": opportunity.owner_id,
-            "stage": opportunity.stage,
-            "amount_eur": opportunity.amount_eur,
-            "updated_at": opportunity.updated_at,
-            "is_open": opportunity.stage not in {"won", "lost"},
-        }
-
-    def search_contacts(self, user: User, query: str, limit: int = 5) -> list[dict[str, Any]]:
-        needle = query.strip().lower()
+    def search_contacts(
+        self, user: User, query: str, limit: int = 5, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        limit, offset = _clamp(limit, offset, max_limit=50)
+        needle = (query or "").strip().lower()
         if not needle:
-            return []
-        results: list[dict[str, Any]] = []
-        for contact in self._contacts.values():
-            account = self._accounts[contact.account_id]
-            if not self._account_visible(user, account):
-                continue
-            haystack = f"{contact.name} {contact.email} {account.name}".lower()
-            if needle in haystack:
-                results.append(self._contact_dict(contact))
-        results.sort(key=lambda item: item["name"])
-        return results[: max(1, min(limit, 20))]
+            return [], 0
+        pattern = f"%{_escape_like(needle)}%"
+        search_clause = or_(
+            func.lower(Contact.name).like(pattern, escape="\\"),
+            func.lower(Contact.email).like(pattern, escape="\\"),
+            func.lower(Organisation.name).like(pattern, escape="\\"),
+        )
+        with self._database.session() as session:
+            if is_manager(user):
+                visibility = None
+            elif user.has_role(RESEARCHER_ROLE):
+                visibility = Organisation.owner_id == user.id
+            else:
+                return [], 0
+            base = (
+                select(Contact, Organisation)
+                .join(Organisation, Contact.organisation_id == Organisation.id)
+                .where(search_clause)
+            )
+            count_base = (
+                select(func.count(Contact.id))
+                .select_from(Contact)
+                .join(Organisation, Contact.organisation_id == Organisation.id)
+                .where(search_clause)
+            )
+            if visibility is not None:
+                base = base.where(visibility)
+                count_base = count_base.where(visibility)
+            total = int(session.scalar(count_base) or 0)
+            rows = session.execute(
+                base.order_by(Contact.name, Contact.id).offset(offset).limit(limit)
+            ).all()
+            items = [_contact_dict(contact, organisation) for contact, organisation in rows]
+            return items, total
 
     def get_contact(self, user: User, contact_id: str) -> dict[str, Any]:
-        contact = self._contacts.get(contact_id)
-        if contact is None:
-            raise NotFound("not_found")
-        account = self._accounts[contact.account_id]
-        if not self._account_visible(user, account):
-            raise NotFound("not_visible")
-        return self._contact_dict(contact)
+        with self._database.session() as session:
+            contact = session.get(Contact, contact_id)
+            if contact is None:
+                raise NotFound("not_found")
+            organisation = session.get(Organisation, contact.organisation_id)
+            if organisation is None:
+                raise NotFound("not_found")
+            if not organisation_visible(user, organisation):
+                raise NotFound("not_visible")
+            return _contact_dict(contact, organisation)
 
-    def list_opportunities(
-        self, user: User, account_id: str | None = None, stage: str | None = None
-    ) -> list[dict[str, Any]]:
-        if account_id is not None:
-            self._account_or_404(user, account_id)
+    def list_funding_opportunities(
+        self,
+        user: User,
+        organisation_id: str | None = None,
+        stage: str | None = None,
+        owner_id: str | None = None,
+        active_only: bool = False,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        limit, offset = _clamp(limit, offset)
         if stage is not None and stage not in STAGES:
             raise InvalidStage(stage)
-
-        results = [
-            self._opportunity_dict(opportunity)
-            for opportunity in self._opportunities.values()
-            if self._opportunity_visible(user, opportunity)
-            and (account_id is None or opportunity.account_id == account_id)
-            and (stage is None or opportunity.stage == stage)
-        ]
-        results.sort(key=lambda item: item["updated_at"], reverse=True)
-        return results
-
-    # ------------------------------------------------------------------ writes
-
-    def update_opportunity_stage(self, user: User, opportunity_id: str, stage: str) -> dict[str, Any]:
-        if stage not in STAGES:
-            raise InvalidStage(stage)
-        opportunity = self._opportunity_or_404(user, opportunity_id)
-        if not self.is_manager(user) and not (
-            user.has_role(SALES_ROLE) and opportunity.owner_id == user.id
-        ):
-            raise Forbidden("not_owner")
-        updated = replace(
-            opportunity,
-            stage=stage,
-            updated_at=datetime.now(timezone.utc).date().isoformat(),
-        )
-        self._opportunities[opportunity_id] = updated
-        return self._opportunity_dict(updated)
+        with self._database.session() as session:
+            if organisation_id is not None:
+                self._get_organisation(session, user, organisation_id)
+            conditions = []
+            if organisation_id is not None:
+                conditions.append(FundingOpportunity.organisation_id == organisation_id)
+            if stage is not None:
+                conditions.append(FundingOpportunity.stage == stage)
+            if owner_id is not None:
+                conditions.append(FundingOpportunity.owner_id == owner_id)
+            if active_only:
+                conditions.append(FundingOpportunity.stage.notin_(TERMINAL_STAGES))
+            statement = select(FundingOpportunity, Organisation).join(
+                Organisation, FundingOpportunity.organisation_id == Organisation.id
+            )
+            count_statement = (
+                select(func.count(FundingOpportunity.id))
+                .select_from(FundingOpportunity)
+                .join(
+                    Organisation,
+                    FundingOpportunity.organisation_id == Organisation.id,
+                )
+            )
+            if not is_manager(user):
+                if not user.has_role(RESEARCHER_ROLE):
+                    return [], 0
+                conditions.append(FundingOpportunity.owner_id == user.id)
+            if conditions:
+                statement = statement.where(*conditions)
+                count_statement = count_statement.where(*conditions)
+            total = int(session.scalar(count_statement) or 0)
+            rows = session.execute(
+                statement.order_by(
+                    FundingOpportunity.updated_at.desc(), FundingOpportunity.id
+                )
+                .offset(offset)
+                .limit(limit)
+            ).all()
+            items = [
+                _funding_dict(funding, organisation)
+                for funding, organisation in rows
+            ]
+            return items, total

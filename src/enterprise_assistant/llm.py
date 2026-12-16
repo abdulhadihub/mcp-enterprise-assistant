@@ -1,9 +1,4 @@
-"""LLM provider interface plus a deterministic provider used by tests and demos.
-
-The deterministic provider makes the whole pipeline reproducible without an API
-key. It is NOT an evaluation of model quality: it simply replays a plan. Real
-runs use ``OpenAICompatibleProvider`` (see providers.py).
-"""
+"""LLM provider types and the scripted test provider."""
 
 from __future__ import annotations
 
@@ -12,6 +7,32 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .models import LLMResponse, Message, ToolCall, ToolSpec
+
+
+class LLMError(Exception):
+    """A provider failure with an explicit retry classification."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        retry_after: float | None = None,
+        status_code: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+        self.retry_after = retry_after
+        self.status_code = status_code
+
+
+class LLMTimeout(LLMError):
+    def __init__(self, message: str = "provider timed out") -> None:
+        super().__init__(message, retryable=True)
+
+
+class LLMNotConfigured(LLMError):
+    pass
 
 
 class LLMProvider(Protocol):
@@ -74,6 +95,7 @@ class ScriptedStep:
 class ScriptedProvider:
     steps: list[ScriptedStep] = field(default_factory=list)
     model: str = "scripted"
+    provider_name: str = "scripted"
 
     def __post_init__(self) -> None:
         self._index = 0
@@ -94,13 +116,15 @@ class ScriptedProvider:
             tool_calls=list(step.tool_calls),
             model=self.model,
             prompt_tokens=estimate_prompt_tokens(messages, tools),
-            completion_tokens=estimate_completion_tokens(step.final, list(step.tool_calls)),
+            completion_tokens=estimate_completion_tokens(
+                step.final, list(step.tool_calls)
+            ),
             usage_source="estimated",
         )
 
 
 def steps_from_plan(plan: list[dict[str, Any]]) -> list[ScriptedStep]:
-    """Build scripted steps from JSON: {"tool_calls": [...]} or {"final": "..."}."""
+    """Build scripted steps from a plan."""
 
     steps: list[ScriptedStep] = []
     counter = 0

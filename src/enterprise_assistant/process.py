@@ -1,21 +1,17 @@
-"""Export agent traces as a case-centric event log.
-
-This is the bridge to process intelligence: one assistant run is a case, each
-tool invocation is an activity, and the trace id is the case id. The resulting
-CSV can be loaded into Celonis, pm4py, ProM or any tool that accepts a
-case/activity/timestamp event log.
-
-This is an extension of the reference implementation, not a reproduction of
-the original internship dashboard.
-"""
+"""Export runs and tool spans as a process event log."""
 
 from __future__ import annotations
 
 import csv
-import json
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+from sqlalchemy import select
+
+from .db import Database
+from .schema import AuditRecord, Run, Span
+from .tracing import iso_z
 
 EVENT_LOG_FIELDS = [
     "case_id",
@@ -33,82 +29,87 @@ EVENT_LOG_FIELDS = [
 ]
 
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    records: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            records.append(json.loads(line))
-    return records
-
-
-def build_event_log(trace_path: Path) -> list[dict[str, Any]]:
-    """Map trace events to a case-centric event log.
-
-    ``run_start`` -> ``request_received``
-    each ``tool_result`` -> ``tool:<server>.<tool>``
-    ``run_end`` -> ``response_sent`` (status = run status)
-    """
-
-    by_case: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for event in _read_jsonl(trace_path):
-        trace_id = event.get("trace_id")
-        if trace_id:
-            by_case[trace_id].append(event)
+def build_event_log(database: Database) -> list[dict[str, Any]]:
+    """Map persisted runs and tool spans to a case-centric event log."""
 
     rows: list[dict[str, Any]] = []
-    for case_id, events in by_case.items():
-        events.sort(key=lambda event: event.get("ts", ""))
-        start = next((e for e in events if e.get("event") == "run_start"), None)
-        end = next((e for e in events if e.get("event") == "run_end"), None)
-        user = (start or end or {}).get("user", "")
-        base = {
-            "case_id": case_id,
-            "resource": user,
-            "case_request": (start or {}).get("request", ""),
-            "run_status": (end or {}).get("status", "incomplete"),
-            "prompt_tokens": (end or {}).get("prompt_tokens", 0),
-            "completion_tokens": (end or {}).get("completion_tokens", 0),
-            "cost_usd": (end or {}).get("cost_usd", 0.0),
-        }
-
-        for event in events:
-            kind = event.get("event")
-            if kind == "run_start":
+    with database.session() as session:
+        runs = list(session.scalars(select(Run).order_by(Run.created_at)))
+        for run in runs:
+            spans = list(
+                session.scalars(
+                    select(Span)
+                    .where(Span.run_id == run.id, Span.kind == "tool")
+                    .order_by(Span.started_at, Span.id)
+                )
+            )
+            base = {
+                "case_id": run.id,
+                "resource": run.user_id,
+                "case_request": run.request,
+                "run_status": run.status,
+                "prompt_tokens": run.prompt_tokens,
+                "completion_tokens": run.completion_tokens,
+                "cost_usd": run.cost_usd,
+            }
+            rows.append(
+                {
+                    **base,
+                    "activity": "request_received",
+                    "timestamp": iso_z(run.created_at) or "",
+                    "status": "ok",
+                    "duration_ms": "",
+                    "error": "",
+                }
+            )
+            for span in spans:
+                attributes = span.attributes or {}
+                activity = (
+                    f"tool:{span.server}.{span.tool}"
+                    if span.server and span.tool
+                    else f"tool:{span.name}"
+                )
                 rows.append(
                     {
                         **base,
-                        "activity": "request_received",
-                        "timestamp": event.get("ts", ""),
-                        "status": "ok",
+                        "activity": activity,
+                        "timestamp": iso_z(span.started_at) or "",
+                        "status": "ok" if span.status == "ok" else "error",
+                        "duration_ms": span.latency_ms,
+                        "error": "" if span.status == "ok" else (attributes.get("error") or ""),
+                    }
+                )
+            approval_events = list(
+                session.scalars(
+                    select(AuditRecord)
+                    .where(
+                        AuditRecord.trace_id == run.id,
+                        AuditRecord.action.like("approval_%"),
+                    )
+                    .order_by(AuditRecord.ts, AuditRecord.id)
+                )
+            )
+            for event in approval_events:
+                rows.append(
+                    {
+                        **base,
+                        "activity": event.action,
+                        "timestamp": iso_z(event.ts) or "",
+                        "status": "ok" if event.decision == "allowed" else "error",
                         "duration_ms": "",
-                        "error": "",
+                        "error": "" if event.decision == "allowed" else (event.reason or ""),
                     }
                 )
-            elif kind == "tool_result":
-                rows.append(
-                    {
-                        **base,
-                        "activity": f"tool:{event.get('server')}.{event.get('tool')}",
-                        "timestamp": event.get("ts", ""),
-                        "status": "ok" if event.get("ok") else "error",
-                        "duration_ms": event.get("latency_ms", ""),
-                        "error": "" if event.get("ok") else (event.get("error") or ""),
-                    }
-                )
-            elif kind == "run_end":
-                rows.append(
-                    {
-                        **base,
-                        "activity": "response_sent",
-                        "timestamp": event.get("ts", ""),
-                        "status": event.get("status", "incomplete"),
-                        "duration_ms": "",
-                        "error": event.get("error", ""),
-                    }
-                )
-
+            rows.append(
+                {
+                    **base,
+                    "activity": "response_sent",
+                    "timestamp": iso_z(run.ended_at or run.created_at) or "",
+                    "status": run.status,
+                    "duration_ms": run.latency_ms,
+                    "error": run.error or "",
+                }
+            )
     rows.sort(key=lambda row: (row["case_id"], row["timestamp"]))
     return rows
 
@@ -136,7 +137,7 @@ def summarize_event_log(rows: list[dict[str, Any]]) -> dict[str, Any]:
         sequence = tuple(row["activity"] for row in ordered)
         variants[sequence] += 1
         activities.update(sequence)
-        transitions.update(zip(sequence, sequence[1:]))
+        transitions.update(zip(sequence, sequence[1:], strict=False))
 
     return {
         "cases": len(cases),

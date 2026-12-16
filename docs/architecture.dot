@@ -1,37 +1,22 @@
 digraph architecture {
-  graph [fontname="Helvetica", fontsize=11, pad=0.3, nodesep=0.45, ranksep=0.55, bgcolor="white", compound=true];
-  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10, color="#cbd5e1", fillcolor="#ffffff", penwidth=1.2, margin="0.14,0.08"];
+  graph [fontname="Helvetica", fontsize=11, pad=0.3, nodesep=0.5, ranksep=0.7, bgcolor="white"];
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10, color="#cbd5e1", fillcolor="#ffffff", penwidth=1.2, margin="0.16,0.09"];
   edge [fontname="Helvetica", fontsize=9, color="#64748b", fontcolor="#475569", arrowsize=0.7];
 
-  user  [label="User\nrequest + bearer token", fillcolor="#eef2ff", color="#6366f1"];
-  agent [label="Agent loop\nexplicit tool-calling loop", fillcolor="#e0f2fe", color="#0284c7"];
+  user [label="Research user\nor workflow", fillcolor="#eef2ff", color="#6366f1"];
+  api [label="API\nchat, runs, approvals", fillcolor="#e0f2fe", color="#0284c7"];
+  agent [label="Agent loop\nMCP tools", fillcolor="#e0f2fe", color="#0284c7"];
+  llm [label="LLM endpoint\nOpenAI compatible", fillcolor="#f8fafc"];
+  crm [label="CRM MCP server\nresearch records", fillcolor="#dcfce7", color="#16a34a"];
+  docs [label="Document MCP server\nACL checks", fillcolor="#dcfce7", color="#16a34a"];
+  db [label="SQL database\nusers, CRM, documents,\napprovals, runs, audit", shape=cylinder, fillcolor="#f1f5f9", color="#475569"];
 
-  subgraph cluster_llm {
-    label="LLM provider"; style="rounded,dashed"; color="#94a3b8"; fontcolor="#475569";
-    llm [label="Chat completions + tool schemas", fillcolor="#f8fafc"];
-  }
-
-  subgraph cluster_app {
-    label="FastAPI host"; labelloc="t"; style="rounded"; color="#94a3b8"; fontcolor="#475569";
-    crm [label="CRM MCP server\nverify JWT + ownership\ntools: search / get / list / update", fillcolor="#dcfce7", color="#16a34a"];
-    sp  [label="SharePoint MCP server\nverify JWT + item ACL\ntools: search / get", fillcolor="#dcfce7", color="#16a34a"];
-  }
-
-  crm_store [label="CRM store\nsynthetic, in-memory", fillcolor="#f1f5f9"];
-  sp_store  [label="Document store\nsynthetic, item-level ACLs", fillcolor="#f1f5f9"];
-  traces [label="traces.jsonl\nagent runs, tokens, cost", fillcolor="#ffedd5", color="#ea580c"];
-  audit  [label="audit.jsonl\ntool calls and denials", fillcolor="#ffedd5", color="#ea580c"];
-  dash   [label="Dashboard\nquality and cost", fillcolor="#ffedd5", color="#ea580c"];
-
-  user  -> agent [label="request"];
-  agent -> llm   [label="messages + tool schemas\n/ tool calls", dir=both];
-  agent -> crm   [label="MCP / Streamable HTTP\nBearer user JWT"];
-  agent -> sp    [label="MCP / Streamable HTTP\nBearer user JWT"];
-  crm   -> crm_store;
-  sp    -> sp_store;
-  agent -> traces;
-  crm   -> audit;
-  sp    -> audit;
-  traces -> dash;
-  audit  -> dash;
+  user -> api [label="HTTPS\nbearer token"];
+  api -> agent [label="question\nuser token"];
+  api -> db;
+  agent -> llm [label="messages and tools", dir=both];
+  agent -> crm [label="MCP + user token"];
+  agent -> docs [label="MCP + user token"];
+  crm -> db;
+  docs -> db;
 }

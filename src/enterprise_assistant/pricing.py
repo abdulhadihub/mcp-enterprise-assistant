@@ -1,8 +1,4 @@
-"""Token pricing and cost calculation.
-
-Prices are illustrative and live in ``data/pricing.json``. Real costs come from
-the provider's usage numbers; the scripted provider reports estimates.
-"""
+"""Token prices and cost calculation."""
 
 from __future__ import annotations
 
@@ -28,7 +24,7 @@ class PriceTable:
         self._prices = prices
 
     @classmethod
-    def from_file(cls, path: Path) -> "PriceTable":
+    def from_file(cls, path: Path) -> PriceTable:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         models = {
             name: ModelPrice(

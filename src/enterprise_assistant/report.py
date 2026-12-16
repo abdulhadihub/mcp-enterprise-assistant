@@ -1,23 +1,18 @@
-"""Build a static quality/cost dashboard from the JSONL traces and audit log."""
+"""Build the quality and cost dashboard from the database."""
 
 from __future__ import annotations
 
 import html
-import json
 import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import case, func, select
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    records: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            records.append(json.loads(line))
-    return records
+from .db import Database
+from .schema import Approval, AuditRecord, Run, Span
+from .tracing import iso_z
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -26,98 +21,6 @@ def _percentile(values: list[float], pct: float) -> float:
     ordered = sorted(values)
     index = min(len(ordered) - 1, max(0, round((pct / 100) * (len(ordered) - 1))))
     return ordered[index]
-
-
-def _collect(events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    runs: dict[str, dict[str, Any]] = {}
-    tools: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"calls": 0, "errors": 0, "latency": []}
-    )
-
-    for event in events:
-        trace_id = event.get("trace_id")
-        if not trace_id:
-            continue
-        run = runs.setdefault(
-            trace_id,
-            {
-                "trace_id": trace_id,
-                "user": event.get("user", ""),
-                "request": "",
-                "model": "",
-                "status": "incomplete",
-                "ts": event.get("ts", ""),
-                "steps": 0,
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "cost_usd": 0.0,
-                "latency_ms": 0.0,
-                "llm_calls": 0,
-                "tool_calls": 0,
-                "tool_errors": 0,
-            },
-        )
-        kind = event.get("event")
-        if kind == "run_start":
-            run["request"] = event.get("request", "")
-            run["model"] = event.get("model", "")
-        elif kind == "llm_call":
-            run["llm_calls"] += 1
-        elif kind == "tool_result":
-            run["tool_calls"] += 1
-            if not event.get("ok"):
-                run["tool_errors"] += 1
-            tool_name = f"{event.get('server', '?')}.{event.get('tool', '?')}"
-            stats = tools[tool_name]
-            stats["calls"] += 1
-            if not event.get("ok"):
-                stats["errors"] += 1
-            if event.get("latency_ms") is not None:
-                stats["latency"].append(float(event["latency_ms"]))
-        elif kind == "run_end":
-            run["status"] = event.get("status", "unknown")
-            run["steps"] = event.get("steps", 0)
-            run["prompt_tokens"] = event.get("prompt_tokens", 0)
-            run["completion_tokens"] = event.get("completion_tokens", 0)
-            run["cost_usd"] = event.get("cost_usd", 0.0) or 0.0
-            run["latency_ms"] = event.get("latency_ms", 0.0) or 0.0
-            run["model"] = event.get("model", run["model"])
-
-    return sorted(runs.values(), key=lambda r: r["ts"]), dict(tools)
-
-
-def _summary(runs: list[dict[str, Any]], tools: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    total = len(runs)
-    completed = sum(1 for r in runs if r["status"] == "ok")
-    tool_calls = sum(r["tool_calls"] for r in runs)
-    tool_errors = sum(r["tool_errors"] for r in runs)
-    latencies = [float(r["latency_ms"]) for r in runs if r["latency_ms"]]
-    return {
-        "runs": total,
-        "completed": completed,
-        "success_rate": round(completed / total, 3) if total else 0.0,
-        "tool_calls": tool_calls,
-        "tool_error_rate": round(tool_errors / tool_calls, 3) if tool_calls else 0.0,
-        "prompt_tokens": sum(int(r["prompt_tokens"]) for r in runs),
-        "completion_tokens": sum(int(r["completion_tokens"]) for r in runs),
-        "cost_usd": round(sum(float(r["cost_usd"]) for r in runs), 8),
-        "cost_per_success_usd": round(
-            sum(float(r["cost_usd"]) for r in runs) / completed, 8
-        ) if completed else 0.0,
-        "p50_latency_ms": round(statistics.median(latencies), 1) if latencies else 0.0,
-        "p95_latency_ms": round(_percentile(latencies, 95), 1) if latencies else 0.0,
-        "tools": {
-            name: {
-                "calls": stats["calls"],
-                "errors": stats["errors"],
-                "error_rate": round(stats["errors"] / stats["calls"], 3) if stats["calls"] else 0.0,
-                "avg_latency_ms": round(statistics.mean(stats["latency"]), 1)
-                if stats["latency"]
-                else 0.0,
-            }
-            for name, stats in tools.items()
-        },
-    }
 
 
 def _money(value: float) -> str:
@@ -149,38 +52,131 @@ def _bars(items: list[tuple[str, float]], *, money: bool = False) -> str:
 def _table(headers: list[str], rows: list[list[str]]) -> str:
     head = "".join(f"<th>{html.escape(header)}</th>" for header in headers)
     if not rows:
-        return f'<table><thead><tr>{head}</tr></thead><tbody><tr><td colspan="{len(headers)}" class="muted">No data yet.</td></tr></tbody></table>'
+        return (
+            f'<table><thead><tr>{head}</tr></thead><tbody><tr>'
+            f'<td colspan="{len(headers)}" class="muted">No data yet.</td></tr></tbody></table>'
+        )
     body = "".join(
         "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows
     )
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def _audit_section(audit_path: Path | None) -> tuple[dict[str, Any], str]:
-    records = _read_jsonl(audit_path) if audit_path else []
-    decisions = Counter(record.get("decision", "unknown") for record in records)
-    denied_reasons = Counter(
-        f"{record.get('tool', '?')}: {record.get('reason', '?')}"
-        for record in records
-        if record.get("decision") == "denied"
-    )
-    summary = {
-        "allowed": decisions.get("allowed", 0),
-        "denied": decisions.get("denied", 0),
-        "error": decisions.get("error", 0),
+def _collect(database: Database) -> dict[str, Any]:
+    with database.session() as session:
+        runs = list(
+            session.scalars(select(Run).order_by(Run.created_at.desc()).limit(5000))
+        )
+        tool_rows = session.execute(
+            select(
+                Span.server,
+                Span.tool,
+                func.count(Span.id),
+                func.sum(case((Span.status != "ok", 1), else_=0)),
+                func.avg(Span.latency_ms),
+            )
+            .where(Span.kind == "tool")
+            .group_by(Span.server, Span.tool)
+        ).all()
+        llm_calls = int(
+            session.scalar(
+                select(func.count()).select_from(Span).where(Span.kind == "llm", Span.status == "ok")
+            )
+            or 0
+        )
+        llm_errors = int(
+            session.scalar(
+                select(func.count())
+                .select_from(Span)
+                .where(Span.kind == "llm", Span.status != "ok")
+            )
+            or 0
+        )
+        audit_rows = session.execute(
+            select(AuditRecord.decision, func.count()).group_by(AuditRecord.decision)
+        ).all()
+        denied_rows = session.execute(
+            select(AuditRecord.reason, func.count())
+            .where(AuditRecord.decision == "denied")
+            .group_by(AuditRecord.reason)
+            .order_by(func.count().desc())
+            .limit(10)
+        ).all()
+        approval_rows = session.execute(
+            select(Approval.status, func.count()).group_by(Approval.status)
+        ).all()
+        recent = list(
+            session.scalars(select(Run).order_by(Run.created_at.desc()).limit(20))
+        )
+
+    tool_stats: dict[str, dict[str, Any]] = {}
+    for server, tool, calls, errors, avg_latency in tool_rows:
+        name = f"{server or '?'}.{tool or '?'}"
+        tool_stats[name] = {
+            "calls": int(calls or 0),
+            "errors": int(errors or 0),
+            "avg_latency_ms": round(float(avg_latency or 0.0), 1),
+        }
+    audit_counts = Counter()
+    for decision, count in audit_rows:
+        audit_counts[decision] = int(count)
+    denial_reasons = {str(reason): int(count) for reason, count in denied_rows}
+    approval_counts = {str(status): int(count) for status, count in approval_rows}
+    return {
+        "runs": runs,
+        "tool_stats": tool_stats,
+        "llm_calls": llm_calls,
+        "llm_errors": llm_errors,
+        "audit": {
+            "allowed": audit_counts.get("allowed", 0),
+            "denied": audit_counts.get("denied", 0),
+            "error": audit_counts.get("error", 0),
+        },
+        "denial_reasons": denial_reasons,
+        "approvals": approval_counts,
+        "recent": recent,
     }
-    rows = [
-        [html.escape(tool), str(count)]
-        for tool, count in denied_reasons.most_common(10)
-    ]
-    section = (
-        '<section><h2>Authorization</h2>'
-        f'<p>Allowed: <b>{summary["allowed"]}</b> &nbsp; Denied: <b>{summary["denied"]}</b> '
-        f'&nbsp; Server errors: <b>{summary["error"]}</b></p>'
-        + _table(["Denied tool / reason", "Count"], rows)
-        + "</section>"
-    )
-    return summary, section
+
+
+def _summary(runs: list[Run], tool_stats: dict[str, dict[str, Any]], data: dict[str, Any]) -> dict[str, Any]:
+    total = len(runs)
+    completed = sum(1 for run in runs if run.status == "ok")
+    tool_calls = sum(stats["calls"] for stats in tool_stats.values())
+    tool_errors = sum(stats["errors"] for stats in tool_stats.values())
+    latencies = [float(run.latency_ms) for run in runs if run.latency_ms]
+    return {
+        "runs": total,
+        "completed": completed,
+        "success_rate": round(completed / total, 3) if total else 0.0,
+        "tool_calls": tool_calls,
+        "tool_error_rate": round(tool_errors / tool_calls, 3) if tool_calls else 0.0,
+        "llm_calls": data["llm_calls"],
+        "llm_errors": data["llm_errors"],
+        "prompt_tokens": sum(int(run.prompt_tokens) for run in runs),
+        "completion_tokens": sum(int(run.completion_tokens) for run in runs),
+        "cost_usd": round(sum(float(run.cost_usd) for run in runs), 8),
+        "cost_per_success_usd": round(
+            sum(float(run.cost_usd) for run in runs) / completed, 8
+        )
+        if completed
+        else 0.0,
+        "p50_latency_ms": round(statistics.median(latencies), 1) if latencies else 0.0,
+        "p95_latency_ms": round(_percentile(latencies, 95), 1) if latencies else 0.0,
+        "tools": {
+            name: {
+                "calls": stats["calls"],
+                "errors": stats["errors"],
+                "error_rate": round(stats["errors"] / stats["calls"], 3)
+                if stats["calls"]
+                else 0.0,
+                "avg_latency_ms": stats["avg_latency_ms"],
+            }
+            for name, stats in tool_stats.items()
+        },
+        "authorization": data["audit"],
+        "denial_reasons": data["denial_reasons"],
+        "approvals": data["approvals"],
+    }
 
 
 CSS = """
@@ -209,33 +205,28 @@ code { background: #eef1f4; padding: 1px 4px; border-radius: 3px; }
 
 
 def build_report(
-    *,
-    trace_path: Path,
+    database: Database,
     out_path: Path,
-    audit_path: Path | None = None,
-    title: str = "Enterprise MCP assistant - quality and cost",
+    *,
+    title: str = "Research MCP assistant - quality and cost",
 ) -> dict[str, Any]:
-    events = _read_jsonl(trace_path)
-    runs, tools = _collect(events)
-    summary = _summary(runs, tools)
-    audit_summary, audit_section = _audit_section(audit_path)
+    data = _collect(database)
+    runs: list[Run] = data["runs"]
+    summary = _summary(runs, data["tool_stats"], data)
 
     user_stats: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"runs": 0, "ok": 0, "cost": 0.0, "prompt": 0, "completion": 0}
     )
     for run in runs:
-        stats = user_stats[run["user"] or "unknown"]
+        stats = user_stats[run.user_id or "unknown"]
         stats["runs"] += 1
-        stats["ok"] += 1 if run["status"] == "ok" else 0
-        stats["cost"] += float(run["cost_usd"])
-        stats["prompt"] += int(run["prompt_tokens"])
-        stats["completion"] += int(run["completion_tokens"])
+        stats["ok"] += 1 if run.status == "ok" else 0
+        stats["cost"] += float(run.cost_usd)
+        stats["prompt"] += int(run.prompt_tokens)
+        stats["completion"] += int(run.completion_tokens)
 
-    cost_items = [
-        (user, stats["cost"]) for user, stats in sorted(user_stats.items())
-    ]
-    tool_items = [(name, stats["calls"]) for name, stats in sorted(tools.items())]
-
+    cost_items = [(user, stats["cost"]) for user, stats in sorted(user_stats.items())]
+    tool_items = [(name, stats["calls"]) for name, stats in sorted(data["tool_stats"].items())]
     tool_rows = [
         [
             html.escape(name),
@@ -258,18 +249,24 @@ def build_report(
     ]
     run_rows = [
         [
-            html.escape(run["ts"].replace("T", " ")[:19]),
-            html.escape(run["user"] or ""),
-            html.escape(run["status"]),
-            str(run["steps"]),
-            str(run["tool_calls"]),
-            html.escape(_money(float(run["cost_usd"]))),
-            f'{float(run["latency_ms"]):.0f} ms',
-            html.escape((run["request"] or "")[:70]),
+            html.escape((iso_z(run.created_at) or "").replace("T", " ")[:19]),
+            html.escape(run.user_id or ""),
+            html.escape(run.status),
+            str(run.steps),
+            html.escape(_money(float(run.cost_usd))),
+            f"{float(run.latency_ms):.0f} ms",
+            html.escape((run.request or "")[:70]),
         ]
-        for run in runs[-20:][::-1]
+        for run in data["recent"]
     ]
-
+    denial_rows = [
+        [html.escape(reason), str(count)]
+        for reason, count in list(data["denial_reasons"].items())[:10]
+    ]
+    approval_rows = [
+        [html.escape(status), str(count)]
+        for status, count in sorted(data["approvals"].items())
+    ]
     cards = [
         ("Runs", str(summary["runs"])),
         ("Success rate", f'{summary["success_rate"]:.0%}'),
@@ -277,6 +274,7 @@ def build_report(
         ("Cost", _money(summary["cost_usd"])),
         ("Cost / success", _money(summary["cost_per_success_usd"])),
         ("p95 latency", f'{summary["p95_latency_ms"]:.0f} ms'),
+        ("Denied actions", str(summary["authorization"]["denied"])),
     ]
     cards_html = "".join(
         f'<div class="card"><div class="label">{html.escape(label)}</div>'
@@ -294,7 +292,7 @@ def build_report(
 </head>
 <body>
 <h1>{html.escape(title)}</h1>
-<p class="subtitle">Built from <code>{html.escape(str(trace_path))}</code>. Sample data; the scripted provider reports estimated usage.</p>
+<p class="subtitle">Built from the application database. Scripted-provider runs report estimated usage; see the run traces for model metadata.</p>
 <div class="cards">{cards_html}</div>
 <div class="grid">
   <div class="panel"><h2>Cost by user</h2>{_bars(cost_items, money=True)}</div>
@@ -302,15 +300,18 @@ def build_report(
 </div>
 <section><h2>Tools</h2>{_table(["Tool", "Calls", "Errors", "Error rate", "Avg latency"], tool_rows)}</section>
 <section><h2>Users</h2>{_table(["User", "Runs", "OK", "Tokens", "Cost"], user_rows)}</section>
-{audit_section}
-<section><h2>Recent runs</h2>{_table(["Time (UTC)", "User", "Status", "Steps", "Tools", "Cost", "Latency", "Request"], run_rows)}</section>
+<section><h2>Authorization</h2>
+<p>Allowed: <b>{summary["authorization"]["allowed"]}</b> &nbsp; Denied: <b>{summary["authorization"]["denied"]}</b> &nbsp; Server errors: <b>{summary["authorization"]["error"]}</b></p>
+{_table(["Denied reason", "Count"], denial_rows)}
+</section>
+<section><h2>Approvals</h2>{_table(["Status", "Count"], approval_rows)}</section>
+<section><h2>Recent runs</h2>{_table(["Time (UTC)", "User", "Status", "Steps", "Cost", "Latency", "Request"], run_rows)}</section>
 </body>
 </html>
 """
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(document, encoding="utf-8")
-    summary["authorization"] = audit_summary
     summary["users"] = len(user_stats)
     summary["output"] = str(out_path)
     return summary

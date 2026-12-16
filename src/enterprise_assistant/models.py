@@ -1,4 +1,4 @@
-"""Small, dependency-free data types shared by the server, the agent and the eval runner."""
+"""Shared data types."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ class User:
     email: str = ""
     roles: frozenset[str] = frozenset()
     groups: frozenset[str] = frozenset()
+    external_id: str = ""
+    active: bool = True
 
     def has_role(self, role: str) -> bool:
         return role in self.roles
@@ -22,12 +24,17 @@ class User:
     def has_group(self, group: str) -> bool:
         return group in self.groups
 
+    @property
+    def token_subject(self) -> str:
+        return self.external_id or self.id
+
 
 @dataclass(frozen=True)
 class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    parse_error: str | None = None
 
 
 @dataclass(frozen=True)
